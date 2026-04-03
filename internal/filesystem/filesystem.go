@@ -1,4 +1,4 @@
-package filesystem_entry
+package filesystem
 
 import (
 	"archive/zip"
