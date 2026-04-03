@@ -1,10 +1,12 @@
 package filesystem_entry
+
 import (
 	"archive/zip"
 	"bytes"
 	"image"
+	"image/color"
 	"image/jpeg"
-	"image/png"
+	_ "image/png"
 	"io"
 	"os"
 	"path/filepath"
@@ -20,8 +22,6 @@ const (
 	thumbnailMaxWidth = 300
 	thumbnailQuality  = 75
 )
-
-
 
 type Entry struct {
 	thumbnailPath string
@@ -60,11 +60,32 @@ func (e Entry) ThumbnailPath() string {
 	return e.thumbnailPath
 }
 
+func isSupportedImageExt(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".png", ".jpg", ".jpeg":
+		return true
+	default:
+		return false
+	}
+}
+
+func isSupportedBookExt(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".cbr", ".cbz", ".pdf":
+		return true
+	default:
+		return false
+	}
+}
+
 func (e *Entry) setThumbnail() {
 	e.thumbnailPath = ""
 
 	if !e.isDir {
-		e.thumbnailPath = e.path
+		ext := strings.ToLower(filepath.Ext(e.path))
+		if isSupportedImageExt(ext) || isSupportedBookExt(ext) {
+			e.thumbnailPath = e.path
+		}
 		return
 	}
 
@@ -85,10 +106,10 @@ func (e *Entry) setThumbnail() {
 		ext := strings.ToLower(filepath.Ext(name))
 		fullPath := filepath.Join(e.path, name)
 
-		switch ext {
-		case ".png", ".jpg", ".jpeg":
+		switch {
+		case isSupportedImageExt(ext):
 			images = append(images, fullPath)
-		case ".cbr", ".cbz", ".pdf":
+		case isSupportedBookExt(ext):
 			books = append(books, fullPath)
 		}
 	}
@@ -149,9 +170,7 @@ func thumbnailFromPDF(path string) ([]byte, error) {
 		return nil, err
 	}
 
-	var buf bytes.Buffer
-	err = jpeg.Encode(&buf, img, nil)
-	return buf.Bytes(), err
+	return encodeJPEG(img)
 }
 
 func thumbnailFromCBZ(path string) ([]byte, error) {
@@ -162,16 +181,26 @@ func thumbnailFromCBZ(path string) ([]byte, error) {
 	defer z.Close()
 
 	for _, f := range z.File {
-		switch strings.ToLower(filepath.Ext(f.Name)) {
-		case ".png", ".jpg", ".jpeg":
-			rc, err := f.Open()
-			if err != nil {
-				return nil, err
-			}
-			defer rc.Close()
-
-			return io.ReadAll(rc)
+		if !isSupportedImageExt(filepath.Ext(f.Name)) {
+			continue
 		}
+
+		rc, err := f.Open()
+		if err != nil {
+			return nil, err
+		}
+
+		data, readErr := io.ReadAll(rc)
+		closeErr := rc.Close()
+
+		if readErr != nil {
+			return nil, readErr
+		}
+		if closeErr != nil {
+			return nil, closeErr
+		}
+
+		return data, nil
 	}
 
 	return nil, nil
@@ -198,13 +227,22 @@ func thumbnailFromCBR(path string) ([]byte, error) {
 			return nil, err
 		}
 
-		switch strings.ToLower(filepath.Ext(h.Name)) {
-		case ".png", ".jpg", ".jpeg":
+		if isSupportedImageExt(filepath.Ext(h.Name)) {
 			return io.ReadAll(r)
 		}
 	}
 
 	return nil, nil
+}
+
+func flattenToWhite(img image.Image) image.Image {
+	b := img.Bounds()
+	dst := image.NewRGBA(b)
+
+	draw.Draw(dst, b, &image.Uniform{C: color.White}, image.Point{}, draw.Src)
+	draw.Draw(dst, b, img, b.Min, draw.Over)
+
+	return dst
 }
 
 func encodeJPEG(img image.Image) ([]byte, error) {
@@ -217,7 +255,6 @@ func encodeJPEG(img image.Image) ([]byte, error) {
 			Quality: thumbnailQuality,
 		},
 	)
-
 	if err != nil {
 		return nil, err
 	}
@@ -239,6 +276,10 @@ func normalizeThumbnail(data []byte) ([]byte, error) {
 	w := b.Dx()
 	h := b.Dy()
 
+	if w <= 0 || h <= 0 {
+		return nil, nil
+	}
+
 	if w > thumbnailMaxWidth {
 		newW := thumbnailMaxWidth
 		newH := h * thumbnailMaxWidth / w
@@ -257,42 +298,24 @@ func normalizeThumbnail(data []byte) ([]byte, error) {
 		img = dst
 	}
 
+	img = flattenToWhite(img)
+
 	return encodeJPEG(img)
 }
 
-func (e Entry) Thumbnail() ([]byte, error) {
-	if e.isDir {
-		items, err := e.List()
-		if err != nil {
-			return nil, err
-		}
-
-		for _, item := range items {
-			data, err := item.Thumbnail()
-			if err == nil && len(data) > 0 {
-				return data, nil
-			}
-		}
-
-		return nil, nil
-	}
-
-	if e.thumbnailPath == "" {
-		return nil, nil
-	}
-
+func (e Entry) thumbnailFromPath(path string) ([]byte, error) {
 	var data []byte
 	var err error
 
-	switch strings.ToLower(filepath.Ext(e.thumbnailPath)) {
+	switch strings.ToLower(filepath.Ext(path)) {
 	case ".png", ".jpg", ".jpeg":
-		data, err = os.ReadFile(e.thumbnailPath)
+		data, err = os.ReadFile(path)
 	case ".pdf":
-		data, err = thumbnailFromPDF(e.thumbnailPath)
+		data, err = thumbnailFromPDF(path)
 	case ".cbz":
-		data, err = thumbnailFromCBZ(e.thumbnailPath)
+		data, err = thumbnailFromCBZ(path)
 	case ".cbr":
-		data, err = thumbnailFromCBR(e.thumbnailPath)
+		data, err = thumbnailFromCBR(path)
 	default:
 		return nil, nil
 	}
@@ -302,4 +325,31 @@ func (e Entry) Thumbnail() ([]byte, error) {
 	}
 
 	return normalizeThumbnail(data)
+}
+
+func (e Entry) Thumbnail() ([]byte, error) {
+	if !e.isDir {
+		return e.thumbnailFromPath(e.path)
+	}
+
+	if e.thumbnailPath != "" {
+		data, err := e.thumbnailFromPath(e.thumbnailPath)
+		if err == nil && len(data) > 0 {
+			return data, nil
+		}
+	}
+
+	items, err := e.List()
+	if err != nil {
+		return nil, err
+	}
+
+	for _, item := range items {
+		data, err := item.Thumbnail()
+		if err == nil && len(data) > 0 {
+			return data, nil
+		}
+	}
+
+	return nil, nil
 }
