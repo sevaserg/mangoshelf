@@ -5,6 +5,7 @@ go 1.25.3
 require (
 	github.com/gen2brain/go-fitz v1.24.15
 	github.com/nwaples/rardecode/v2 v2.2.2
+	golang.org/x/image v0.38.0
 )
 
 require (
