@@ -1,0 +1,12 @@
+{
+  "server": {
+    "address": ":8080"
+  },
+  "filesystem": {
+    "root_path": "./data"
+  },
+  "thumbnails": {
+    "enabled": true,
+    "max_size": 256
+  }
+}
