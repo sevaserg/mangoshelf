@@ -2,7 +2,9 @@ package filesystem_entry
 import (
 	"archive/zip"
 	"bytes"
+	"image"
 	"image/jpeg"
+	"image/png"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,7 +13,15 @@ import (
 
 	"github.com/gen2brain/go-fitz"
 	"github.com/nwaples/rardecode/v2"
+	"golang.org/x/image/draw"
 )
+
+const (
+	thumbnailMaxWidth = 300
+	thumbnailQuality  = 75
+)
+
+
 
 type Entry struct {
 	thumbnailPath string
@@ -197,6 +207,59 @@ func thumbnailFromCBR(path string) ([]byte, error) {
 	return nil, nil
 }
 
+func encodeJPEG(img image.Image) ([]byte, error) {
+	var buf bytes.Buffer
+
+	err := jpeg.Encode(
+		&buf,
+		img,
+		&jpeg.Options{
+			Quality: thumbnailQuality,
+		},
+	)
+
+	if err != nil {
+		return nil, err
+	}
+
+	return buf.Bytes(), nil
+}
+
+func normalizeThumbnail(data []byte) ([]byte, error) {
+	if len(data) == 0 {
+		return nil, nil
+	}
+
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+
+	b := img.Bounds()
+	w := b.Dx()
+	h := b.Dy()
+
+	if w > thumbnailMaxWidth {
+		newW := thumbnailMaxWidth
+		newH := h * thumbnailMaxWidth / w
+
+		dst := image.NewRGBA(image.Rect(0, 0, newW, newH))
+
+		draw.CatmullRom.Scale(
+			dst,
+			dst.Bounds(),
+			img,
+			b,
+			draw.Over,
+			nil,
+		)
+
+		img = dst
+	}
+
+	return encodeJPEG(img)
+}
+
 func (e Entry) Thumbnail() ([]byte, error) {
 	if e.isDir {
 		items, err := e.List()
@@ -218,16 +281,25 @@ func (e Entry) Thumbnail() ([]byte, error) {
 		return nil, nil
 	}
 
+	var data []byte
+	var err error
+
 	switch strings.ToLower(filepath.Ext(e.thumbnailPath)) {
 	case ".png", ".jpg", ".jpeg":
-		return os.ReadFile(e.thumbnailPath)
+		data, err = os.ReadFile(e.thumbnailPath)
 	case ".pdf":
-		return thumbnailFromPDF(e.thumbnailPath)
+		data, err = thumbnailFromPDF(e.thumbnailPath)
 	case ".cbz":
-		return thumbnailFromCBZ(e.thumbnailPath)
+		data, err = thumbnailFromCBZ(e.thumbnailPath)
 	case ".cbr":
-		return thumbnailFromCBR(e.thumbnailPath)
+		data, err = thumbnailFromCBR(e.thumbnailPath)
 	default:
 		return nil, nil
 	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	return normalizeThumbnail(data)
 }
