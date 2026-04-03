@@ -1,5 +1,4 @@
 package filesystem_entry
-
 import (
 	"archive/zip"
 	"bytes"
@@ -15,9 +14,9 @@ import (
 )
 
 type Entry struct {
-	thumbnail string
-	path      string
-	isDir     bool
+	thumbnailPath string
+	path          string
+	isDir         bool
 }
 
 func NewEntry(path string) (Entry, error) {
@@ -30,7 +29,7 @@ func NewEntry(path string) (Entry, error) {
 		path:  path,
 		isDir: info.IsDir(),
 	}
-	e.SetThumbnail()
+	e.setThumbnail()
 
 	return e, nil
 }
@@ -39,19 +38,23 @@ func (e Entry) Path() string {
 	return e.path
 }
 
+func (e Entry) Name() string {
+	return filepath.Base(e.path)
+}
+
 func (e Entry) IsDir() bool {
 	return e.isDir
 }
 
 func (e Entry) ThumbnailPath() string {
-	return e.thumbnail
+	return e.thumbnailPath
 }
 
-func (e *Entry) SetThumbnail() {
-	e.thumbnail = ""
+func (e *Entry) setThumbnail() {
+	e.thumbnailPath = ""
 
 	if !e.isDir {
-		e.thumbnail = e.path
+		e.thumbnailPath = e.path
 		return
 	}
 
@@ -84,16 +87,16 @@ func (e *Entry) SetThumbnail() {
 	sort.Strings(books)
 
 	if len(images) > 0 {
-		e.thumbnail = images[0]
+		e.thumbnailPath = images[0]
 		return
 	}
 
 	if len(books) > 0 {
-		e.thumbnail = books[0]
+		e.thumbnailPath = books[0]
 	}
 }
 
-func (e Entry) GetContent() ([]Entry, error) {
+func (e Entry) List() ([]Entry, error) {
 	if !e.isDir {
 		return nil, os.ErrInvalid
 	}
@@ -110,18 +113,18 @@ func (e Entry) GetContent() ([]Entry, error) {
 			path:  filepath.Join(e.path, item.Name()),
 			isDir: item.IsDir(),
 		}
-		newItem.SetThumbnail()
+		newItem.setThumbnail()
 		result = append(result, newItem)
 	}
 
 	return result, nil
 }
 
-func (e Entry) GetFile() ([]byte, error) {
+func (e Entry) Open() (*os.File, error) {
 	if e.isDir {
 		return nil, os.ErrInvalid
 	}
-	return os.ReadFile(e.path)
+	return os.Open(e.path)
 }
 
 func thumbnailFromPDF(path string) ([]byte, error) {
@@ -161,7 +164,7 @@ func thumbnailFromCBZ(path string) ([]byte, error) {
 		}
 	}
 
-	return []byte{}, nil
+	return nil, nil
 }
 
 func thumbnailFromCBR(path string) ([]byte, error) {
@@ -191,40 +194,40 @@ func thumbnailFromCBR(path string) ([]byte, error) {
 		}
 	}
 
-	return []byte{}, nil
+	return nil, nil
 }
 
-func (e Entry) GetThumbnail() ([]byte, error) {
+func (e Entry) Thumbnail() ([]byte, error) {
 	if e.isDir {
-		items, err := e.GetContent()
+		items, err := e.List()
 		if err != nil {
 			return nil, err
 		}
 
 		for _, item := range items {
-			data, err := item.GetThumbnail()
+			data, err := item.Thumbnail()
 			if err == nil && len(data) > 0 {
 				return data, nil
 			}
 		}
 
-		return []byte{}, nil
+		return nil, nil
 	}
 
-	if e.thumbnail == "" {
-		return []byte{}, nil
+	if e.thumbnailPath == "" {
+		return nil, nil
 	}
 
-	switch strings.ToLower(filepath.Ext(e.thumbnail)) {
+	switch strings.ToLower(filepath.Ext(e.thumbnailPath)) {
 	case ".png", ".jpg", ".jpeg":
-		return os.ReadFile(e.thumbnail)
+		return os.ReadFile(e.thumbnailPath)
 	case ".pdf":
-		return thumbnailFromPDF(e.thumbnail)
+		return thumbnailFromPDF(e.thumbnailPath)
 	case ".cbz":
-		return thumbnailFromCBZ(e.thumbnail)
+		return thumbnailFromCBZ(e.thumbnailPath)
 	case ".cbr":
-		return thumbnailFromCBR(e.thumbnail)
+		return thumbnailFromCBR(e.thumbnailPath)
 	default:
-		return []byte{}, nil
+		return nil, nil
 	}
 }
