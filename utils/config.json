@@ -1,12 +1,12 @@
 {
   "server": {
-    "address": ":8080"
+    "address": ":8090"
   },
   "filesystem": {
-    "root_path": "./data"
+    "root_path": "./content"
   },
   "thumbnails": {
     "enabled": true,
-    "max_size": 256
+    "max_size": 300
   }
 }
