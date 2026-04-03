@@ -1,0 +1,230 @@
+package filesystem_entry
+
+import (
+	"archive/zip"
+	"bytes"
+	"image/jpeg"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/gen2brain/go-fitz"
+	"github.com/nwaples/rardecode/v2"
+)
+
+type Entry struct {
+	thumbnail string
+	path      string
+	isDir     bool
+}
+
+func NewEntry(path string) (Entry, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return Entry{}, err
+	}
+
+	e := Entry{
+		path:  path,
+		isDir: info.IsDir(),
+	}
+	e.SetThumbnail()
+
+	return e, nil
+}
+
+func (e Entry) Path() string {
+	return e.path
+}
+
+func (e Entry) IsDir() bool {
+	return e.isDir
+}
+
+func (e Entry) ThumbnailPath() string {
+	return e.thumbnail
+}
+
+func (e *Entry) SetThumbnail() {
+	e.thumbnail = ""
+
+	if !e.isDir {
+		e.thumbnail = e.path
+		return
+	}
+
+	dirContents, err := os.ReadDir(e.path)
+	if err != nil {
+		return
+	}
+
+	var images []string
+	var books []string
+
+	for _, item := range dirContents {
+		if item.IsDir() {
+			continue
+		}
+
+		name := item.Name()
+		ext := strings.ToLower(filepath.Ext(name))
+		fullPath := filepath.Join(e.path, name)
+
+		switch ext {
+		case ".png", ".jpg", ".jpeg":
+			images = append(images, fullPath)
+		case ".cbr", ".cbz", ".pdf":
+			books = append(books, fullPath)
+		}
+	}
+
+	sort.Strings(images)
+	sort.Strings(books)
+
+	if len(images) > 0 {
+		e.thumbnail = images[0]
+		return
+	}
+
+	if len(books) > 0 {
+		e.thumbnail = books[0]
+	}
+}
+
+func (e Entry) GetContent() ([]Entry, error) {
+	if !e.isDir {
+		return nil, os.ErrInvalid
+	}
+
+	items, err := os.ReadDir(e.path)
+	if err != nil {
+		return nil, err
+	}
+
+	result := make([]Entry, 0, len(items))
+
+	for _, item := range items {
+		newItem := Entry{
+			path:  filepath.Join(e.path, item.Name()),
+			isDir: item.IsDir(),
+		}
+		newItem.SetThumbnail()
+		result = append(result, newItem)
+	}
+
+	return result, nil
+}
+
+func (e Entry) GetFile() ([]byte, error) {
+	if e.isDir {
+		return nil, os.ErrInvalid
+	}
+	return os.ReadFile(e.path)
+}
+
+func thumbnailFromPDF(path string) ([]byte, error) {
+	doc, err := fitz.New(path)
+	if err != nil {
+		return nil, err
+	}
+	defer doc.Close()
+
+	img, err := doc.Image(0)
+	if err != nil {
+		return nil, err
+	}
+
+	var buf bytes.Buffer
+	err = jpeg.Encode(&buf, img, nil)
+	return buf.Bytes(), err
+}
+
+func thumbnailFromCBZ(path string) ([]byte, error) {
+	z, err := zip.OpenReader(path)
+	if err != nil {
+		return nil, err
+	}
+	defer z.Close()
+
+	for _, f := range z.File {
+		switch strings.ToLower(filepath.Ext(f.Name)) {
+		case ".png", ".jpg", ".jpeg":
+			rc, err := f.Open()
+			if err != nil {
+				return nil, err
+			}
+			defer rc.Close()
+
+			return io.ReadAll(rc)
+		}
+	}
+
+	return []byte{}, nil
+}
+
+func thumbnailFromCBR(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	r, err := rardecode.NewReader(f, "")
+	if err != nil {
+		return nil, err
+	}
+
+	for {
+		h, err := r.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+
+		switch strings.ToLower(filepath.Ext(h.Name)) {
+		case ".png", ".jpg", ".jpeg":
+			return io.ReadAll(r)
+		}
+	}
+
+	return []byte{}, nil
+}
+
+func (e Entry) GetThumbnail() ([]byte, error) {
+	if e.isDir {
+		items, err := e.GetContent()
+		if err != nil {
+			return nil, err
+		}
+
+		for _, item := range items {
+			data, err := item.GetThumbnail()
+			if err == nil && len(data) > 0 {
+				return data, nil
+			}
+		}
+
+		return []byte{}, nil
+	}
+
+	if e.thumbnail == "" {
+		return []byte{}, nil
+	}
+
+	switch strings.ToLower(filepath.Ext(e.thumbnail)) {
+	case ".png", ".jpg", ".jpeg":
+		return os.ReadFile(e.thumbnail)
+	case ".pdf":
+		return thumbnailFromPDF(e.thumbnail)
+	case ".cbz":
+		return thumbnailFromCBZ(e.thumbnail)
+	case ".cbr":
+		return thumbnailFromCBR(e.thumbnail)
+	default:
+		return []byte{}, nil
+	}
+}
